@@ -51,6 +51,7 @@ struct ContentView: View {
     @StateObject private var loc = LocationGetter()
     @State private var times: [Prayer: Date] = [:]
     @State private var enabled: [Prayer: Bool] = Dictionary(uniqueKeysWithValues: Prayer.allCases.map { ($0, Store.isEnabled($0)) })
+    @State private var preFajr = Store.preFajr
     @State private var showCamera = false
     @State private var cameraMode: CameraMode = .verify
     @State private var message: String?
@@ -87,6 +88,12 @@ struct ContentView: View {
                             )).labelsHidden()
                         }
                     }
+                }
+                Section {
+                    Toggle("تنبيه قبل الفجر بـ ١٠ دقايق", isOn: Binding(
+                        get: { preFajr },
+                        set: { v in preFajr = v; Store.preFajr = v; Task { await AlarmService.shared.rescheduleAll() } }
+                    ))
                 }
                 Section("مكان إيقاف الفجر") {
                     if hasRef, let img = UIImage(contentsOfFile: PhotoVerifier.photoURL.path) {

@@ -18,6 +18,10 @@ enum Store {
         get { d.object(forKey: "lng") as? Double }
         set { d.set(newValue, forKey: "lng") }
     }
+    static var preFajr: Bool {
+        get { d.object(forKey: "preFajr") as? Bool ?? true }
+        set { d.set(newValue, forKey: "preFajr") }
+    }
     static func isEnabled(_ p: Prayer) -> Bool { d.object(forKey: "on_\(p.rawValue)") as? Bool ?? true }
     static func setEnabled(_ p: Prayer, _ v: Bool) { d.set(v, forKey: "on_\(p.rawValue)") }
     /// آخر مرة الفجر اتقفل بصورة صحيحة
@@ -75,8 +79,30 @@ final class AlarmService {
                 await schedule(id: id, prayer: prayer, at: time)
                 if prayer == .fajr { fajrMap[id.uuidString] = time.timeIntervalSince1970 }
             }
+            // تنبيه إضافي قبل الفجر بـ ١٠ دقايق
+            if Store.preFajr, Store.isEnabled(.fajr), let f = calc.times(for: day)[.fajr] {
+                let pre = f.addingTimeInterval(-10 * 60)
+                if pre > now { _ = try? await manager.schedule(id: UUID(), configuration: Self.makePreFajrConfig(at: pre)) }
+            }
         }
         Store.fajrScheduled = fajrMap
+    }
+
+    static func makePreFajrConfig(at date: Date) -> AlarmManager.AlarmConfiguration<PrayerAlarmData> {
+        let stop = AlarmButton(text: "إيقاف", textColor: .white, systemImageName: "stop.fill")
+        let alert = AlarmPresentation.Alert(
+            title: LocalizedStringResource(stringLiteral: "باقي ١٠ دقايق على الفجر"),
+            stopButton: stop)
+        let attributes = AlarmAttributes<PrayerAlarmData>(
+            presentation: AlarmPresentation(alert: alert),
+            metadata: PrayerAlarmData(prayer: "prefajr"),
+            tintColor: .orange)
+        return AlarmManager.AlarmConfiguration<PrayerAlarmData>.alarm(
+            schedule: .fixed(date),
+            attributes: attributes,
+            stopIntent: nil,
+            secondaryIntent: nil,
+            sound: .default)
     }
 
     static func makeConfig(prayer: Prayer, at date: Date) -> AlarmManager.AlarmConfiguration<PrayerAlarmData> {
