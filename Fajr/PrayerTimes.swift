@@ -1,25 +1,35 @@
 import Foundation
 
 enum Prayer: String, CaseIterable, Codable, Identifiable {
-    case fajr, dhuhr, asr, maghrib, isha
+    case fajr, sunrise, dhuhr, asr, maghrib, isha
     var id: String { rawValue }
     var arabic: String {
         switch self {
         case .fajr: "الفجر"
+        case .sunrise: "الشروق"
         case .dhuhr: "الظهر"
         case .asr: "العصر"
         case .maghrib: "المغرب"
         case .isha: "العشاء"
         }
     }
+    static let five: [Prayer] = [.fajr, .dhuhr, .asr, .maghrib, .isha]
 }
 
-/// حساب مواعيد الصلاة بطريقة الهيئة المصرية العامة للمساحة (فجر 19.5°، عشاء 17.5°، عصر شافعي)
+enum CalcMethod: String, CaseIterable, Codable {
+    case egypt, ummAlQura
+    var arabic: String { self == .egypt ? "الهيئة المصرية" : "أم القرى (السعودية)" }
+}
+
+struct DayTimes {
+    var times: [Prayer: Date]
+    var qiyam: Date      // أول الثلث الأخير من الليلة اللي جاية
+}
+
 struct PrayerCalculator {
     let latitude: Double
     let longitude: Double
-    var fajrAngle = 19.5
-    var ishaAngle = 17.5
+    let method: CalcMethod
 
     private func rad(_ d: Double) -> Double { d * .pi / 180 }
     private func deg(_ r: Double) -> Double { r * 180 / .pi }
@@ -42,12 +52,16 @@ struct PrayerCalculator {
         return (deg(asin(sin(rad(e)) * sin(rad(l)))), q / 15 - ra)
     }
 
-    /// يرجّع المواعيد بتوقيت UTC بالساعات العشرية ثم يحوّلها لتواريخ
+    private func isRamadan(_ date: Date) -> Bool {
+        Calendar(identifier: .islamicUmmAlQura).component(.month, from: date) == 9
+    }
+
     func times(for date: Date) -> [Prayer: Date] {
         var utc = Calendar(identifier: .gregorian); utc.timeZone = TimeZone(identifier: "UTC")!
         var local = Calendar(identifier: .gregorian); local.timeZone = .current
         let c = local.dateComponents([.year, .month, .day], from: date)
         let jd = julian(c.year!, c.month!, c.day!) - longitude / 360
+        let fajrAngle = method == .egypt ? 19.5 : 18.5
 
         func noon(_ t: Double) -> Double { fix(12 - sun(jd + t / 24).eqt, 24) }
         func angleTime(_ angle: Double, _ t: Double, ccw: Bool) -> Double {
@@ -62,27 +76,33 @@ struct PrayerCalculator {
             let a = -deg(atan(1 / (1 + tan(rad(abs(latitude - decl))))))
             return angleTime(a, t, ccw: false)
         }
-        // تقريب أولي ثم تكرار مرة للدقة
         var f = angleTime(fajrAngle, 5, ccw: true)
+        var sr = angleTime(0.833, 6, ccw: true)
         var dh = noon(12)
         var a = asrTime(13)
         var m = angleTime(0.833, 18, ccw: false)
-        var i = angleTime(ishaAngle, 18, ccw: false)
-        f = angleTime(fajrAngle, f, ccw: true); dh = noon(dh); a = asrTime(a)
-        m = angleTime(0.833, m, ccw: false); i = angleTime(ishaAngle, i, ccw: false)
+        var i = angleTime(17.5, 18, ccw: false)
+        f = angleTime(fajrAngle, f, ccw: true); sr = angleTime(0.833, sr, ccw: true); dh = noon(dh); a = asrTime(a)
+        m = angleTime(0.833, m, ccw: false); i = angleTime(17.5, i, ccw: false)
+        if method == .ummAlQura { i = m + (isRamadan(date) ? 2.0 : 1.5) }
 
-        let tz = 0.0 // نشتغل بـ UTC ثم نحوّل
-        func toDate(_ hours: Double, plusMinutes: Double = 0) -> Date {
-            let h = hours - longitude / 15 + tz + plusMinutes / 60
-            let base = utc.date(from: DateComponents(year: c.year, month: c.month, day: c.day))!
-            return base.addingTimeInterval((h * 3600).rounded())
+        let base = utc.date(from: DateComponents(year: c.year, month: c.month, day: c.day))!
+        func toDate(_ hours: Double) -> Date {
+            let secs = (hours - longitude / 15) * 3600
+            let d = base.addingTimeInterval(secs)
+            // حذف الثواني (زي التقاويم الرسمية)
+            let t = floor(d.timeIntervalSinceReferenceDate / 60) * 60
+            return Date(timeIntervalSinceReferenceDate: t)
         }
-        return [
-            .fajr: toDate(f),
-            .dhuhr: toDate(dh, plusMinutes: 1),
-            .asr: toDate(a),
-            .maghrib: toDate(m, plusMinutes: 1),
-            .isha: toDate(i)
-        ]
+        return [.fajr: toDate(f), .sunrise: toDate(sr), .dhuhr: toDate(dh), .asr: toDate(a), .maghrib: toDate(m), .isha: toDate(i)]
+    }
+
+    /// أول الثلث الأخير من الليل اللي بيبدأ مغرب يوم `date`
+    func qiyam(after date: Date) -> Date {
+        let today = times(for: date)
+        let next = times(for: Calendar.current.date(byAdding: .day, value: 1, to: date)!)
+        let m = today[.maghrib]!, f = next[.fajr]!
+        let t = m.addingTimeInterval(f.timeIntervalSince(m) * 2 / 3)
+        return Date(timeIntervalSinceReferenceDate: floor(t.timeIntervalSinceReferenceDate / 60) * 60)
     }
 }
